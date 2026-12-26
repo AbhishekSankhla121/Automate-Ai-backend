@@ -7,11 +7,9 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "dev": "nodemon index.js"
   },
-  "overrides": {
-    "jwks-rsa": {
-      "jose": "5.10.0"
-    }
-  },
+"overrides": {
+  "jose": "5.10.0"
+},
   "keywords": [],
   "author": "",
   "license": "ISC",

@@ -8,6 +8,7 @@ import "dotenv/config"
 
 const app = express()
 console.log(process.env.FRONTEND_URL)
+ConnectDb(MongoDbUri)
 app.use(express.json())
 app.use(cookieParser())
 app.use(cors({
@@ -22,7 +23,7 @@ app.use("/api/v1",AuthRoute)
 
 app.listen(port,()=>{
   console.log(`backend service running on port`,port)
-  ConnectDb(MongoDbUri)
+  
 })
 
 

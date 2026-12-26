@@ -1,10 +1,18 @@
 import mongoose from "mongoose";
 
-export const ConnectDb=async(dbUri)=>{
+export const ConnectDb = async (dbUri) => {
     try {
-        const {connection} = await mongoose.connect(dbUri)
-        console.log(`database connect successfully at host`,connection.host)
+        const { connection } = await mongoose.connect(dbUri);
+
+        console.log(
+            `Database connected successfully: ${connection.host}`
+        );
+
+        return connection;
+
     } catch (error) {
-        console.log(`Error in connecting DB: ${error}`)
+        console.error("Error connecting to DB:", error.message);
+
+        throw error; // Important: propagate the error
     }
-}
+};

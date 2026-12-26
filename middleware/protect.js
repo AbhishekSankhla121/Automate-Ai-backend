@@ -8,7 +8,7 @@ try {
         message:"unable to find token in cookie in middleware, unauthorized"
     })
     const data = jwt.verify(token,process.env.JWT_SECRET)
-    const user = await User.findById(data.userId)
+    const user = await User.findById(data.userID)
     if(!user)return res.status(404).json({
         message:"User not found"
     })

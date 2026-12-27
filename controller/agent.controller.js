@@ -21,7 +21,7 @@ export const getAllAgent=async(req,res)=>{
     try {
          const userId = req.user?._id
         if(!userId) return res.status(400).json({messgae:"User id not found"})
-        const result = Agent.find({userId})
+        const result = await Agent.find({userId})
         return res.status(201).json({agent:result,message:"Agent found successfully!"})
     } catch (error) {
         return res.status(500).json({message:"error while finding agent",error})
@@ -32,7 +32,7 @@ export const getAgentbyId=async(req,res)=>{
     try {
          const agentId = req.params.id
          if(!agentId) return res.status(400).json({messgae:"agent id not found"})
-        const result = Agent.findById(agentId)
+        const result = await Agent.findById(agentId)
         return res.status(201).json({agent:result,message:"Agent found successfully!"})
     } catch (error) {
         return res.status(500).json({message:"error while finding agent",error})
@@ -43,7 +43,7 @@ export const deleteAgent=async(req,res)=>{
     try {
          const agentId = req.params.id
          if(!agentId) return res.status(400).json({messgae:"agent id not found"})
-        const result = Agent.findByIdAndDelete(agentId)
+        const result = await Agent.findByIdAndDelete(agentId)
         return res.status(201).json({agent:result,message:"Agent found successfully!"})
     } catch (error) {
         return res.status(500).json({message:"error while delete agent",error})

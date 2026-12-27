@@ -4,6 +4,7 @@ import { MongoDbUri, port } from "./config/enviromentvariables.js"
 import cookieParser from "cookie-parser"
 import cors from "cors"
 import AuthRoute from "./routes/auth.route.js"
+import AgentRoute from "./routes/agent.route.js"
 import "dotenv/config"
 
 const app = express()
@@ -20,6 +21,7 @@ app.use(cors({
 
 
 app.use("/api/v1",AuthRoute)
+app.use("/api/v1/agent",AgentRoute)
 
 app.listen(port,()=>{
   console.log(`backend service running on port`,port)

@@ -7,6 +7,7 @@ import AuthRoute from "./routes/auth.route.js"
 import AgentRoute from "./routes/agent.route.js"
 import ChatRoute from "./routes/chat.route.js"
 import "dotenv/config"
+import { mcpHandler } from "./mcp/server.js"
 
 const app = express()
 console.log(process.env.FRONTEND_URL)
@@ -24,6 +25,7 @@ app.use(cors({
 app.use("/api/v1",AuthRoute)
 app.use("/api/v1/agent",AgentRoute)
 app.use("/api/v1/chat",ChatRoute)
+app.all("/api/v1/mcp",(req,res,next)=> mcpHandler(req,res,req.body))
 
 app.listen(port,()=>{
   console.log(`backend service running on port`,port)

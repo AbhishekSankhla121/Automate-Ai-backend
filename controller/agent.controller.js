@@ -7,10 +7,14 @@ export const createAgent=async(req,res)=>{
         const userId = req.user?._id
         if(!name|| !knowledgeBase || !instructions || !tools) return res.status(400).json({messgae:"send all details"})
         if(!userId) return res.status(400).json({messgae:"User id not found"})
+        const agent = await Agent.findOne({
+        userId,
+        name
+        })
+        if(agent)return res.status(400).json({message:"Agent's name should be unique!"})
         const result = await  Agent.create({
         name,knowledgeBase,instructions,tools,userId
         })
-        console.log(result)
         return res.status(201).json({agent:result,message:"Agent created successfully!"})
     } catch (error) {
         return res.status(500).json({message:"error while creating agent",error})

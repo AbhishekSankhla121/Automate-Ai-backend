@@ -16,7 +16,7 @@ export const chat = async(req,res)=>{
                 configurable: { thread_id: threadId }
             })
         const lastMessage = data.messages.at(-1)?.content
-        return res.status(200).json(lastMessage)
+        return res.status(200).json({aiResponse:lastMessage})
     } catch (error) {
         console.log(error)
          return res.status(500).json({message:`chat controller error ${error}`})

@@ -8,7 +8,8 @@ const AgentSchema = new mongoose.Schema({
         },
         name:{
             type: String,
-            requried: true
+            requried: true,
+            unique: true,
         },
         knowledgeBase:{
             type: String,

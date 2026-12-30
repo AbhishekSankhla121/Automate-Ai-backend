@@ -1,42 +1,50 @@
-import { ChatGroq } from "@langchain/groq"
-import { StateGraph, START, END, MessagesAnnotation } from "@langchain/langgraph";
+import { ChatGroq } from "@langchain/groq";
+import {
+  StateGraph,
+  START,
+  END,
+  MessagesAnnotation,
+} from "@langchain/langgraph";
 import { ToolNode } from "@langchain/langgraph/prebuilt";
 import { MongoDBSaver } from "@langchain/langgraph-checkpoint-mongodb";
 import { MongoClient } from "mongodb";
-import { MongoDbUri, } from "../config/enviromentvariables.js";
+import { MongoDbUri } from "../config/enviromentvariables.js";
 import { getMcpTools } from "../mcp/langgraph-mcp.js";
 import { SystemMessage } from "@langchain/core/messages";
 import { DynamicStructuredTool } from "@langchain/core/tools";
 import z from "zod";
 
 const llm = new ChatGroq({
-    model: "openai/gpt-oss-120b",
-    temperature: 0,
-    maxTokens: undefined,
-    maxRetries: 2,
-})
-
-
+  model: "openai/gpt-oss-120b",
+  temperature: 0,
+  maxTokens: undefined,
+  maxRetries: 2,
+});
 
 const client = new MongoClient(MongoDbUri);
 const checkpointer = new MongoDBSaver({ client, dbName: "langgraph" });
 
-const findTool =(tool,name)=>{
-    return tool.find((tool)=> name?.includes(tool.name))
-}
+const findTool = (tool, name) => {
+  return tool.find((tool) => name?.includes(tool.name));
+};
+const limitMessageContext = (message, maxChar = 4000) => {
+  if (typeof message.content !== "string") return message;
+  if (message.content.length <= maxChar) return message;
+  return {
+    ...message,
+    content: message.content.slice(0, maxChar) + `/n[content truncated]`,
+  };
+};
+export const createAgentGraph = async (agent, userId) => {
+  const currentDateTime = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    dateStyle: "full",
+    timeStyle: "long",
+  }).format(new Date());
 
-export const createAgentGraph= async(agent,userId)=>{
+  const systemPrompt = `
 
-const currentDateTime = new Intl.DateTimeFormat("en-IN",{
-    timeZone:"Asia/Kolkata",
-    dateStyle:"full",
-    timeStyle:"long"
-
-}).format(new Date())
-
-const systemPrompt =`
-
-${ agent.instructions || "You are AutoMate AI, a helpful personal assistant."}
+${agent.instructions || "You are AutoMate AI, a helpful personal assistant."}
 
 CURRENT DATE AND TIME:
 - Current date and time in Asia/Kolkata: ${currentDateTime}
@@ -135,55 +143,65 @@ GENERAL RULES:
 - Infer parameters when sufficient context is available.
 - Never substitute a natural-language promise for a tool call.
 - Ask questions only when essential information is missing.
-`
+`;
 
-const approvalTools = new Set([
+  const approvalTools = new Set([
     "send_email",
     "create_calender_event",
-    "publish_instagram_image"
-])
+    "publish_instagram_image",
+  ]);
 
-const mcptools = await getMcpTools()
-const webSearchMcpTool = findTool(mcptools,["automate_web_search","web_search"])
-const finalTools=[]
-if(webSearchMcpTool){
-    finalTools.push(new DynamicStructuredTool({
-        name:"web_search",
-        description:`Search the web for current information,news,tutorials,documentation,and factual question`,
-        schema:z.object(
-            {
-                query:z.string().describe("the search Query")
-            }),
-        func: async({query})=>{
-            try {
-             const result = await webSearchMcpTool.invoke({query})
-             console.log("result",result)
-             return result
-            } catch (error) {
-                console.log("MCP search error",error)
-            }
-        }
-    }))
-}
-const llmWithTools = llm.bindTools(finalTools)
+  const mcptools = await getMcpTools();
+  const webSearchMcpTool = findTool(mcptools, [
+    "automate_web_Search",
+    "web_search",
+  ]);
+  const finalTools = [];
+  if (webSearchMcpTool) {
+    finalTools.push(
+      new DynamicStructuredTool({
+        name: "web_search",
+        description: `Search the web for current information,news,tutorials,documentation,and factual question`,
+        schema: z.object({
+          query: z.string().describe("the search Query"),
+        }),
+        func: async ({ query }) => {
+          try {
+            const result = await webSearchMcpTool.invoke({ query });
+            console.log("result", result);
+            return result;
+          } catch (error) {
+            console.log("MCP search error", error);
+          }
+        },
+      }),
+    );
+  }
 
-const chatNode = async(state)=>{
-    const recentMessages= state.messages.slice(-4)
+  if (finalTools.length === 0) {
+    throw new Error("No tools available for LLM binding");
+  }
+  const llmWithTools = llm.bindTools(finalTools);
+
+  const chatNode = async (state) => {
+    const recentMessages = state.messages
+      .slice(-4)
+      .map((m) => limitMessageContext(m));
     const response = await llmWithTools.invoke([
-        new SystemMessage(systemPrompt),
-        ... recentMessages
-    ])
+      new SystemMessage(systemPrompt),
+      ...recentMessages,
+    ]);
     console.log("LLM Response:", response.content);
     console.log("Tool Calls:", response.tool_calls);
-    return{
-        messages:[response]
-    }
-}
+    return {
+      messages: [response],
+    };
+  };
 
-const actionApprovalNode=()=>{}
-const toolNode = new ToolNode(finalTools)
+  const actionApprovalNode = () => {};
+  const toolNode = new ToolNode(finalTools);
 
-const routeFromChat = (state) => {
+  const routeFromChat = (state) => {
     const messages = state.messages || [];
     const lastMessage = messages.at(-1);
 
@@ -191,29 +209,25 @@ const routeFromChat = (state) => {
     console.log("Tool calls:", lastMessage?.tool_calls);
 
     if (!lastMessage?.tool_calls?.length) {
-        return END;
+      return END;
     }
-    const requiresApproval = lastMessage?.tool_calls.some((call)=>{
-        return approvalTools.has(call.name)
-    })
-    
-    return  requiresApproval?"actionAprovalNode":"toolNode";
+    const requiresApproval = lastMessage?.tool_calls.some((call) => {
+      return approvalTools.has(call.name);
+    });
+
+    return requiresApproval ? "actionAprovalNode" : "toolNode";
+  };
+  const routeAfterApproval = (state) => {};
+
+  const chatAgentGraph = new StateGraph(MessagesAnnotation)
+    .addNode("chatNode", chatNode)
+    .addNode("toolNode", toolNode)
+    .addNode("actionAprovalNode", actionApprovalNode)
+    .addEdge(START, "chatNode")
+    .addConditionalEdges("chatNode", routeFromChat)
+    .addEdge("toolNode", "chatNode")
+    .addConditionalEdges("actionAprovalNode", routeAfterApproval)
+    .compile({ checkpointer });
+
+  return chatAgentGraph;
 };
-const routeAfterApproval=(state)=>{
-    
-}
-
-const chatAgentGraph = new StateGraph(MessagesAnnotation)
-.addNode("chatNode",chatNode)
-.addNode("toolNode",toolNode)
-.addNode("actionAprovalNode",actionApprovalNode)
-.addEdge(START,"chatNode")
-.addConditionalEdges("chatNode",routeFromChat)
-.addEdge("toolNode","chatNode")
-.addConditionalEdges("actionAprovalNode",routeAfterApproval)
-.compile({checkpointer})
-
-
- return chatAgentGraph
-
-}

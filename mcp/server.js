@@ -4,6 +4,7 @@ import {
   createCalenderEventTool,
   listCalenderEventTool,
   listGoogleEmails,
+  publishInstagramImageTool,
   sendEmailTool,
   webSearchTool,
 } from "./tools.js";
@@ -15,6 +16,7 @@ const registerTool = (server) => {
   createCalenderEventTool(server);
   listGoogleEmails(server);
   listCalenderEventTool(server);
+  publishInstagramImageTool(server);
 };
 
 const handler = createMcpHandler(() => {

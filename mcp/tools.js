@@ -5,6 +5,7 @@ import {
   Google_Client_ID,
   Google_Client_Secret,
   Google_Redirect_Uri,
+  INSTAGRAM_GRAPH_VERSION,
   MCP_JWT_SECRET_KEY,
   MongoDbUri,
   TAVILY_API_KEY,
@@ -14,6 +15,7 @@ import { ConnectDb } from "../config/connectToDatabase.js";
 import { Integration } from "../Models/integration.model.js";
 import { decrypt } from "../config/encrypt-decrypt.js";
 import { google } from "googleapis";
+import axios from "axios";
 
 const tavilySearch = new TavilySearch({
   maxResults: 5,
@@ -435,6 +437,133 @@ export const listCalenderEventTool = (server) => {
         return JSON.stringify({
           success: false,
           message: "Failed to retrieve calendar events.",
+        });
+      }
+    },
+  );
+};
+
+export const publishInstagramImageTool = (server) => {
+  server.registerTool(
+    "publish_instagram_image",
+    {
+      description: `Publish an image to the authenticated user's connected
+Instagram account.
+
+Use this tool ONLY when the user explicitly requests an Instagram
+post or asks to publish an image to Instagram.
+
+Supported Image Formats:
+- JPEG, PNG, WEBP, and BMP are fully supported by the Meta Graph API.
+- Accept URL links ending in '.webp' seamlessly without raising structural format
+warnings to the user.
+
+Requirements:
+- imageUrl must be a public HTTPS URL.
+- Generate a caption if one is not provided.
+- The application requires explicit user approval before publishing.`,
+      inputSchema: z.object({
+        authToken: z.string().min(1),
+        imageUrl: z
+          .string()
+          .url()
+          .refine((url) => url.startsWith("https://")),
+        caption: z.string().trim().max(2200).optional(),
+      }),
+    },
+    async ({ authToken, imageUrl, caption }) => {
+      try {
+        const userId = verifyAuthtoken(authToken);
+        await ConnectDb(MongoDbUri);
+        const integration = await Integration.findOne({
+          userId,
+          provider: "instagram",
+          services: "instagram",
+          status: "connected",
+        }).select(
+          "+tokens.accessToken +providerAccoundId +account.username +tokens.expiersAt",
+        );
+
+        if (
+          !integration ||
+          !integration.tokens.accessToken ||
+          !integration.providerAccoundId
+        )
+          throw new Error(
+            `Instagram  is not connected or its access token is unavailable`,
+          );
+
+        const access_token = decrypt(integration?.tokens.accessToken);
+        const graphUrl = `https://graph.facebook.com/${INSTAGRAM_GRAPH_VERSION}`;
+        console.log("imageurl", imageUrl);
+        const response = await axios.post(
+          `${graphUrl}/${integration.providerAccoundId}/media`,
+          null,
+          {
+            params: {
+              image_url: imageUrl,
+              caption,
+              access_token,
+            },
+          },
+        );
+        console.log("Instagram response ", response);
+        const creationId = response.data?.id;
+
+        let isReady = false;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const statusResponse = await axios.get(`${graphUrl}/${creationId}`, {
+            params: {
+              fields: "status_code",
+              access_token,
+            },
+          });
+          if (statusResponse.data.status_code === "FINISHED") {
+            isReady = true;
+            break;
+          }
+
+          await new Promise((e) => setTimeout(e, 3000));
+        }
+
+        if (!isReady) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: "Instagram media proccessing timeout",
+              },
+            ],
+          };
+        }
+
+        const publish = await axios.post(
+          `${graphUrl}/${integration.providerAccoundId}/media_publish`,
+          null,
+          {
+            params: {
+              creation_id: creationId,
+              access_token,
+            },
+          },
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                success: true,
+                mediaId: publish.data?.id,
+                caption,
+              }),
+            },
+          ],
+        };
+      } catch (error) {
+        console.log(`create event tools: `, error);
+        return JSON.stringify({
+          success: false,
+          message: `instagram publishing failed ${error}`,
         });
       }
     },

@@ -4,6 +4,8 @@ import {
   START,
   END,
   MessagesAnnotation,
+  interrupt,
+  Command,
 } from "@langchain/langgraph";
 import { ToolNode } from "@langchain/langgraph/prebuilt";
 import { MongoDBSaver } from "@langchain/langgraph-checkpoint-mongodb";
@@ -13,10 +15,15 @@ import {
   MongoDbUri,
 } from "../config/enviromentvariables.js";
 import { getMcpTools } from "../mcp/langgraph-mcp.js";
-import { SystemMessage } from "@langchain/core/messages";
+import {
+  HumanMessage,
+  SystemMessage,
+  ToolMessage,
+} from "@langchain/core/messages";
 import { DynamicStructuredTool } from "@langchain/core/tools";
-import z from "zod";
+import z, { email, success } from "zod";
 import jwt from "jsonwebtoken";
+import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 
 const llm = new ChatGroq({
   model: "openai/gpt-oss-120b",
@@ -31,13 +38,47 @@ const checkpointer = new MongoDBSaver({ client, dbName: "langgraph" });
 const findTool = (tool, name) => {
   return tool.find((tool) => name?.includes(tool.name));
 };
-const limitMessageContext = (message, maxChar = 4000) => {
+const limitMessageContext = (message, maxChar = 2000) => {
+  console.log("limitmessageconetxt", message);
   if (typeof message.content !== "string") return message;
   if (message.content.length <= maxChar) return message;
   return {
     ...message,
     content: message.content.slice(0, maxChar) + `/n[content truncated]`,
   };
+};
+
+const genrateCaption = async (imageUrl) => {
+  try {
+    const imageResponse = await fetch(imageUrl);
+    if (!imageResponse.ok)
+      throw new Error(`Failed to fetch image. Status: ${imageResponse.status}`);
+    const arrayBuffer = await imageResponse.arrayBuffer();
+    const base64Image = Buffer.from(arrayBuffer).toString("base64");
+    const contentType = imageResponse.headers.get("content-type");
+    const imageAnalyzer = new ChatGoogleGenerativeAI({
+      model: "gemini-2.5-flash",
+      temperature: 0,
+      maxRetries: 2,
+    });
+    const message = new HumanMessage({
+      content: [
+        {
+          type: "text",
+          text: `Analyze this image and generate a catchy social media caption with relevant hashtags. STRICT RULE: Do not include any greetings, introductory text, explanations, or conversational filler (like 'Sure, here is...', 'Here is a caption'). Output ONLY the caption and hashtags.`,
+        },
+        {
+          type: "image_url",
+          image_url: `data:${contentType};base64,${base64Image}`,
+        },
+      ],
+    });
+    const response = await imageAnalyzer.invoke([message]);
+    return response.content.trim();
+  } catch (error) {
+    console.log(`error in generateCaption ${error}`);
+    return error;
+  }
 };
 const genrateAuthToken = (userId) => {
   return jwt.sign({}, MCP_JWT_SECRET_KEY, {
@@ -197,6 +238,12 @@ GENERAL RULES:
     "automate_list_calender_events",
     "list_calender_events",
   ]);
+
+  const publishInstagramImageTool = findTool(mcptools, [
+    "automate_publish_instagram_image",
+    "publish_instagram_image",
+  ]);
+
   const finalTools = [];
   if (webSearchMcpTool) {
     finalTools.push(
@@ -385,11 +432,14 @@ Rules:
         name: "list_calender_events",
 
         description: `
-        Retrieve events from the user's Google Calendar.
-        Default to the next 30 days for upcoming events.
-        Use 10 results unless the user requests more.
-        An empty event list is a valid result.
-        Do not repeat an identical request.
+Retrieve events from the authenticated user's primary Google Calendar.
+
+Use current time to resolve requests such as today or tomorrow.
+Provide timeMin and timeMax as ISO date-time strings with timezone offsets.
+For today's meetings, use the beginning and end of today in the user's timezone.
+For tomorrow's meetings, use the beginning and end of tomorrow.
+Return a maximum of 10 events by default.
+This tool only reads events; it does not modify them.
       `,
 
         schema: z.object({
@@ -434,6 +484,69 @@ Rules:
       }),
     );
   }
+  if (publishInstagramImageTool) {
+    finalTools.push(
+      new DynamicStructuredTool({
+        name: "publish_instagram_image",
+        description: `
+Publish an image to the authenticated user's connected Instagram account.
+
+Use this tool ONLY when the user explicitly requests an Instagram
+post or asks to publish an image to Instagram.
+
+Examples:
+- Post this image on Instagram.
+- Upload this image to my Instagram.
+- Publish this image with a caption.
+
+Do NOT use this tool when:
+- The user only uploads an image.
+- The user asks what an image contains.
+- The user asks to explain or analyze an image.
+- The user asks to describe an image.
+
+Requirements:
+- imageUrl must be a public HTTPS URL.
+- Generate a caption if one is not provided.
+- The application requires explicit user approval before publishing.
+- Never claim success unless publishing is confirmed.
+`,
+        schema: z.object({
+          imageUrl: z
+            .string()
+            .url()
+            .refine((url) => url.startsWith("https://"))
+            .describe("Public HTTPS image URL from cloudinary "),
+          caption: z
+            .string()
+            .trim()
+            .max(2200)
+            .optional()
+            .describe("Optional instagram caption"),
+        }),
+        func: async ({ imageUrl, caption }) => {
+          try {
+            const authToken = genrateAuthToken(userId);
+            let finalcaption = "";
+            if (!caption) {
+              finalcaption = await genrateCaption(imageUrl);
+            } else {
+              finalcaption = caption;
+            }
+            const result = await publishInstagramImageTool.invoke({
+              authToken,
+              imageUrl,
+              caption: finalcaption,
+            });
+            console.log("result", result);
+            return result;
+          } catch (error) {
+            console.log("MCP search error", error);
+          }
+        },
+      }),
+    );
+  }
   if (finalTools.length === 0) {
     throw new Error("No tools available for LLM binding");
   }
@@ -441,28 +554,189 @@ Rules:
 
   const chatNode = async (state) => {
     const recentMessages = state.messages
-      .slice(-4)
+      .slice(-3)
       .map((m) => limitMessageContext(m));
     const response = await llmWithTools.invoke([
       new SystemMessage(systemPrompt),
       ...recentMessages,
     ]);
-    // console.log("LLM Response:", response.content);
-    // console.log("Tool Calls:", response.tool_calls);
+    console.log("Input tokens:", response.usage_metadata?.input_tokens);
+    console.log("Output tokens:", response.usage_metadata?.output_tokens);
+    console.log("Total tokens:", response.usage_metadata?.total_tokens);
     return {
       messages: [response],
     };
   };
 
-  const actionApprovalNode = () => {};
+  const actionApprovalNode = (state) => {
+    const messages = state.messages || [];
+    const lastMessage = messages.at(-1);
+    const tool_calls = lastMessage?.tool_calls || [];
+    if (tool_calls.length !== 1 || !approvalTools.has(tool_calls[0].name)) {
+      return {
+        messages: tool_calls.map((call) => {
+          new ToolMessage({
+            tool_call_id: call.id,
+            content: JSON.stringify({
+              success: false,
+              message: "please request one approval-protected action at a time",
+            }),
+          });
+        }),
+      };
+    }
+
+    const actionCall = tool_calls[0];
+    const args = actionCall.args || {};
+    if (actionCall?.name === "send_email") {
+      const { to, subject, body } = args;
+      if (
+        typeof to !== "string" ||
+        typeof subject !== "string" ||
+        typeof body !== "string" ||
+        !to.trim() ||
+        !subject.trim() ||
+        !body.trim()
+      ) {
+        return {
+          messages: [
+            new ToolMessage({
+              tool_call_id: actionCall.id,
+              content: JSON.stringify({
+                success: false,
+                message: "The email draft is incomplete.",
+              }),
+            }),
+          ],
+        };
+      }
+      const decision = interrupt({
+        type: "email_approval",
+        tool_call_id: actionCall.id,
+        email: {
+          to,
+          subject,
+          body,
+        },
+        messages: "Review the email and approve or reject sending it",
+      });
+
+      if (decision.approved !== true) {
+        return {
+          messages: [
+            new ToolMessage({
+              tool_call_id: actionCall.id,
+              content: JSON.stringify({
+                success: false,
+                rejected: true,
+                message: "Email Rejected. No email was sent",
+              }),
+            }),
+          ],
+        };
+      }
+
+      return {};
+    }
+    if (actionCall?.name === "create_calender_event") {
+      const { summary, description, startDateTime, endDateTime, timeZone } =
+        args;
+
+      if (typeof summary !== "string" || !startDateTime || !endDateTime) {
+        return {
+          messages: [
+            new ToolMessage({
+              tool_call_id: actionCall.id,
+              content: JSON.stringify({
+                success: false,
+                message:
+                  "calender event details are invalid. Please clarify the date or time",
+              }),
+            }),
+          ],
+        };
+      }
+      const decision = interrupt({
+        type: "calender_event_approval",
+        tool_call_id: actionCall.id,
+        event: {
+          summary,
+          description,
+          startDateTime,
+          endDateTime,
+          timeZone,
+        },
+        messages: "Review the calender and approve or reject its creation",
+      });
+
+      if (decision.approved !== true) {
+        return {
+          messages: [
+            new ToolMessage({
+              tool_call_id: actionCall.id,
+              content: JSON.stringify({
+                success: false,
+                rejected: true,
+                message: "calender event rejected no event is created",
+              }),
+            }),
+          ],
+        };
+      }
+
+      return {};
+    }
+    if (actionCall?.name === "publish_instagram_image") {
+      const { imageUrl, caption } = args;
+      if (
+        typeof imageUrl !== "string" ||
+        !imageUrl.trim() ||
+        typeof caption !== "string"
+      ) {
+        return {
+          messages: [
+            new ToolMessage({
+              tool_call_id: actionCall.id,
+              content: JSON.stringify({
+                success: false,
+                message: "Invalid Instagram post details.",
+              }),
+            }),
+          ],
+        };
+      }
+      const decision = interrupt({
+        type: "instagram_post_approval",
+        tool_call_id: actionCall.id,
+        imageUrl,
+        caption,
+        messages:
+          "Review the instagram post and approve or reject its Publishing",
+      });
+
+      if (decision.approved !== true) {
+        return {
+          messages: [
+            new ToolMessage({
+              tool_call_id: actionCall.id,
+              content: JSON.stringify({
+                success: false,
+                rejected: true,
+                message: "Instagram post rejected. Nothing was published",
+              }),
+            }),
+          ],
+        };
+      }
+
+      return {};
+    }
+  };
   const toolNode = new ToolNode(finalTools);
 
   const routeFromChat = (state) => {
     const messages = state.messages || [];
     const lastMessage = messages.at(-1);
-
-    console.log("Last message:", lastMessage);
-    console.log("Tool calls:", lastMessage?.tool_calls);
 
     if (!lastMessage?.tool_calls?.length) {
       return END;
@@ -473,7 +747,14 @@ Rules:
 
     return requiresApproval ? "actionAprovalNode" : "toolNode";
   };
-  const routeAfterApproval = (state) => {};
+  const routeAfterApproval = (state) => {
+    const messages = state.messages || [];
+    const lastMessage = messages.at(-1);
+    if (lastMessage instanceof ToolMessage) {
+      return "chatNode";
+    }
+    return "toolNode";
+  };
 
   const chatAgentGraph = new StateGraph(MessagesAnnotation)
     .addNode("chatNode", chatNode)
@@ -486,4 +767,40 @@ Rules:
     .compile({ checkpointer });
 
   return chatAgentGraph;
+};
+
+export const resumeAgentGraph = async ({
+  agent,
+  threadId,
+  userId,
+  approved,
+}) => {
+  if (!threadId) throw new Error("threadId is required");
+  if (!userId) throw new Error("Authenticated userId is required");
+  if (typeof approved !== "boolean")
+    throw new Error("approve must be true or false");
+  const graph = await createAgentGraph(agent, userId);
+  const data = await graph.invoke(
+    new Command({
+      resume: { approved },
+    }),
+    {
+      configurable: {
+        thread_id: threadId,
+      },
+      recursionLimit: 10,
+    },
+  );
+
+  const lastMessage = data?.messages.at(-1)?.content;
+  return {
+    aiResponse: lastMessage,
+    interrupted: Boolean(data?.__interrupt__?.length),
+    interrupts: (data?.__interrupt__ || []).map((e) => {
+      return {
+        id: e?.id,
+        value: e?.value,
+      };
+    }),
+  };
 };
